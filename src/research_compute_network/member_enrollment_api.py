@@ -25,7 +25,7 @@ from .member_invitation_operations import (OPERATIONS_PATH, CancelInvitationOper
 from .member_transport import MemberTransportService, TransportIdentityRequest
 from .ssh_identity import SshIdentityError, TRANSPORT_PATH
 from .member_worker_root_contract import ROOT_PATH, MemberWorkerRoots, WorkerRootRequest
-from .member_enrollment import (EXCHANGE_PATH, EnrollmentUnavailable, MemberEnrollmentService,
+from .member_enrollment import (ID_PATTERN, StrictModel, EXCHANGE_PATH, EnrollmentUnavailable, MemberEnrollmentService,
                                 MemberExchangeRequest, MemberInvitationRequest)
 
 HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache"}
@@ -70,6 +70,68 @@ async def _body(request: Request, model, *, with_payload=False):
 
 class OwnerRequest(MemberExchangeRequest):
     accept_registration: bool = Field(strict=True)
+
+
+class RecoveryRequest(StrictModel):
+    machine_id: str = Field(pattern=ID_PATTERN)
+    root_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def _return_status(config):
+    """Only describe the registered local listener. Never dial a member host."""
+    import hashlib
+    import re
+    import psutil
+    from datetime import datetime, timezone
+
+    result = {"checked_at": datetime.now(timezone.utc).isoformat(),
+              "listener": "unconfirmed"}
+    if (not config.pinned_host_key or config.ssh_host not in {"127.0.0.1", "localhost", "::1"}
+            or config.reverse_forward_host not in {"127.0.0.1", "localhost", "::1"}
+            or config.ssh_port != config.reverse_forward_port
+            or not re.fullmatch(r"RCN-Member-[A-Za-z0-9_-]{1,32}-Reverse", config.tunnel_task_name)):
+        return result
+    # A locator for the owner's *existing* OS task, never a command, address,
+    # invitation, new credential or permission to modify an execution policy.
+    values = (config.tunnel_task_name, config.coordinator_host,
+              str(config.coordinator_port), str(config.reverse_forward_port))
+    result["binding"] = hashlib.sha256("\n".join(values).lower().encode()).hexdigest()
+    try:
+        sockets = psutil.net_connections(kind="tcp")
+    except (psutil.Error, OSError):
+        return result
+    result["listener"] = "observed" if any(
+        s.status == psutil.CONN_LISTEN and s.laddr and s.laddr.port == config.ssh_port
+        and s.laddr.ip in {"127.0.0.1", "::1"} for s in sockets) else "absent"
+    return result
+
+
+def _original_computer(repository, body, actor_id):
+    import hashlib
+    import hmac
+    from uuid import UUID
+
+    mid = body.machine_id
+    machine = repository.get_machine(mid)
+    policy = repository.get_policy(mid)
+    config = repository.get_machine_execution_config(mid)
+    if (not machine or not policy or not config or not config.root_uuid
+            or machine.owner_user_id != actor_id or policy.owner_user_id != actor_id
+            or (machine.machine_id, policy.machine_id, config.machine_id) != (mid, mid, mid)):
+        _reject("original_computer_not_matched")
+    try:
+        key = str(UUID(config.root_uuid))
+    except (TypeError, ValueError, AttributeError):
+        _reject("original_computer_not_matched")
+    if (not hmac.compare_digest(hashlib.sha256(key.encode()).hexdigest(), body.root_sha256)
+            or not any(c.is_active() for c in repository.list_machine_credentials(mid))):
+        _reject("original_computer_not_matched")
+    return {"machine_id": mid, "owner_user_id": actor_id, "execution_configured": True,
+            "enabled": bool(config.enabled and config.target_concurrent_units > 0),
+            "owner_mode": policy.owner_mode.value,
+            "admin_mode": policy.admin_mode_override.value if policy.admin_mode_override else None,
+            "last_heartbeat_at": machine.last_heartbeat_at.isoformat() if machine.last_heartbeat_at else None,
+            "return_status": _return_status(config), "grants_execution": False}
 
 
 def build_member_enrollment_router(*, repository, auth, dataset_mode: str, verification_root) -> APIRouter:
@@ -133,6 +195,19 @@ def build_member_enrollment_router(*, repository, auth, dataset_mode: str, verif
             result = await run_in_threadpool(service.revoke, enrollment_id, actor_id=context.actor_id)
         except EnrollmentUnavailable:
             _reject("invitation_unavailable")
+        return JSONResponse(result, headers=HEADERS)
+
+    @router.post("/v1/me/computers/recover")
+    async def recover_computer(request: Request, context: AuthContext = Depends(auth.actor)):
+        from .public_member_ingress import member_ingress_settings
+        enabled()
+        if (not context.credential_id or UserRole.MEMBER not in context.roles
+                or "agent" in context.scopes or "api" not in context.scopes):
+            _reject("personal_member_required", 403)
+        if not member_ingress_settings(Path(verification_root).parent.parent)["enabled"]:
+            _reject("member_computer_registration_disabled", 503)
+        body = await _body(request, RecoveryRequest)
+        result = await run_in_threadpool(_original_computer, repository, body, context.actor_id)
         return JSONResponse(result, headers=HEADERS)
 
     @router.get("/v1/me/computers/{device}")

@@ -174,3 +174,136 @@ def test_browser_to_center_without_owner_role(group, tmp_path):
             assert result["self_registration"] and result["paused"]
             assert not {"device_credential","enrollment_code","machine_token_file"}.intersection(result)
     assert len(rows(repo, MachineRow)) == 1
+
+
+def original_machine(group, monkeypatch):
+    import hashlib
+    import psutil
+    from research_compute_network.models import MachineExecutionConfig
+
+    client, repo, actors = group
+    device = uuid4().hex
+    result = client.put("/v1/me/computers/" + device, headers=actors["one"], json=body(device))
+    assert result.status_code == 200, result.text[:160]
+    mid = result.json()["machine_id"]
+    identity = str(uuid4())
+    repo.put_machine_execution_config(MachineExecutionConfig(machine_id=mid, enabled=False,
+        root_uuid=identity, target_concurrent_units=0, pinned_host_key="test-only",
+        coordinator_host="center.example", tunnel_task_name="RCN-Member-Example-Reverse"))
+    monkeypatch.setattr(psutil, "net_connections", lambda **kw: [])
+    return mid, identity, {"machine_id": mid, "root_sha256": hashlib.sha256(identity.encode()).hexdigest()}
+
+
+def test_recovery_verifies_original_owner_machine_and_root_without_writes(group, monkeypatch):
+    import hashlib
+    client, repo, actors = group
+    mid, identity, proof = original_machine(group, monkeypatch)
+    before = repo.get_policy_revision(mid)
+    old = repo.get_machine_execution_config(mid)
+    path = "/v1/me/computers/recover"
+    def request(value, who="one"):
+        return client.post(path, headers=actors[who], json=value)
+    assert client.post(path, json=proof).status_code == 401
+    assert request(proof, "agent").status_code == 403
+    assert request(proof, "two").status_code == 409
+    assert request({**proof, "root_sha256": "0"*64}).status_code == 409
+    assert request({**proof, "machine_id": "unknown"}).status_code == 409
+    for unsafe in ({"owner_user_id": "two"}, {"enabled": True}, {"hostname": "other"},
+                   {"machine_id": "../invalid"}, {"root_sha256": identity}):
+        assert request({**proof, **unsafe}).status_code == 422
+    for _ in range(2):
+        response = request(proof)
+        assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+        assert all(v not in response.text for v in (identity, proof["root_sha256"], "center.example", "test-only"))
+        result = response.json()
+        assert result["machine_id"] == mid and result["owner_mode"] == "paused"
+        assert not result["grants_execution"] and not result["enabled"]
+        assert result["return_status"]["listener"] == "absent"
+        assert result["return_status"]["binding"] == hashlib.sha256(
+            b"rcn-member-example-reverse\ncenter.example\n22\n2222").hexdigest()
+    assert len(rows(repo, MachineRow)) == len(rows(repo, MachineCredentialRow)) == 1
+    assert repo.get_machine_execution_config(mid) == old and repo.get_policy_revision(mid) == before
+    credential = repo.list_machine_credentials(mid)[0]
+    repo.put_machine_credential(credential.model_copy(update={"active": False}))
+    assert request(proof).status_code == 409
+
+
+def test_find_computer_then_restore_existing_link_only_by_owner_click(group, tmp_path, monkeypatch):
+    from research_compute_network.member_client import create_member_app
+    from research_compute_network import member_legacy_recovery as recovery
+    import psutil
+    from types import SimpleNamespace
+    client, repo, actors = group
+    mid, identity, proof = original_machine(group, monkeypatch)
+    owner = {"actor_id": "one", "roles": ["member"]}
+    class Login:
+        def load(self):
+            return {"center_url": ORIGIN, "token": "fixture", "actor": owner}
+    class API:
+        base_url = ORIGIN
+        def __init__(self, *args, **kwargs): pass
+        def current_actor(self): return owner
+        def _request(self, method, path, value=None):
+            assert (method, path, value) == ("POST", "/v1/me/computers/recover", proof)
+            result = client.request(method, path, headers=actors["one"], json=value)
+            assert result.status_code == 200
+            return result.json()
+
+    worker = tmp_path / "worker"
+    worker.mkdir()
+    config = tmp_path / "machine.json"
+    marker = worker / ".rcn-root.json"
+    config.write_text(json.dumps({"machine_id": mid, "coordinator_host": "retired.example",
+        "remote_root": str(worker), "root_uuid": identity}), "utf8")
+    marker.write_text(json.dumps({"machine_id": mid, "root_uuid": identity}), "utf8")
+    original = config.read_bytes(), marker.read_bytes()
+    monkeypatch.setattr(recovery, "_worker_root", lambda raw: worker if raw == str(worker) else None)
+    calls = []
+    monkeypatch.setattr(recovery, "restore", lambda home, binding: calls.append(binding))
+    for phase in ("match", "reopen"):
+        app = create_member_app(state_root=tmp_path / "client", credential_store=Login(), api_factory=API)
+        with TestClient(app) as browser:
+            base = "/local/v1/contribution"
+            browser.get("/local/v1/capabilities")
+            current = browser.get(base).json()
+            req = dict(accepted=True, contribution_id=current["contribution_id"])
+            if phase == "match":
+                assert current["legacy_available"]
+                assert browser.put(base + "/computer", json=req).status_code == 409
+            else:
+                assert current["machine_id"] == mid and current["paused"] and calls == []
+            req.update(recover_original=True)
+            response = browser.put(base + "/computer", json=req)
+            assert response.status_code == 200, response.text[:200]
+            value = response.json()
+            assert value["legacy_registration"] and value["machine_id"] == mid
+            assert value["can_restore_link"] and value["registration_status"] == "paused"
+            assert all(x not in response.text for x in ("binding", "retired.example", identity, proof["root_sha256"]))
+            assert not calls
+            if phase == "reopen":
+                link = dict(accepted=True, contribution_id=current["contribution_id"], machine_id=mid)
+                path = base + "/restore-link"
+                assert browser.post(path, json=link, headers={"Origin": "https://bad.example"}).status_code == 403
+                for extra in ({"accepted": False}, {"machine_id": "other"}, {"command": "other"}):
+                    assert browser.post(path, json={**link, **extra}).status_code == 409
+                assert not calls
+                assert browser.post(path, json=link).json()["link_requested"] is True
+                listener = SimpleNamespace(status=psutil.CONN_LISTEN,
+                    laddr=SimpleNamespace(port=2222, ip="127.0.0.1"))
+                monkeypatch.setattr(psutil, "net_connections", lambda **kw: [listener])
+                active = browser.post(path, json=link).json()
+                assert active["listener"] == "observed" and not active["can_restore_link"]
+                assert not active["link_requested"] and len(calls) == 1
+                assert active["paused"] and not active["admission"]["grants_execution"]
+    assert original == (config.read_bytes(), marker.read_bytes())
+    assert len(rows(repo, MachineRow)) == len(rows(repo, MachineCredentialRow)) == 1
+    assert repo.get_policy(mid).owner_mode == MachineMode.PAUSED
+    assert not repo.get_machine_execution_config(mid).enabled
+
+
+@pytest.mark.parametrize("unsafe", [r"\\server\share", r"C:relative", r"D:\data\..\other",
+                                     r"\\?\D:\test", "relative", "C:\\data:stream", "D:\\"])
+def test_recovery_refuses_unsafe_paths(unsafe):
+    from research_compute_network.member_legacy_recovery import _worker_root
+    with pytest.raises(ValueError):
+        _worker_root(unsafe)

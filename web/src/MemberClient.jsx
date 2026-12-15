@@ -394,7 +394,8 @@ export function MemberContribution({ online, session }) {
     setBusy("register"); setError(""); setNotice("");
     try {
       const response = await api("/local/v1/contribution/computer", {
-        method: "PUT", body: JSON.stringify({ accepted: true, contribution_id: state.contribution_id }),
+        method: "PUT", body: JSON.stringify({ accepted: true, contribution_id: state.contribution_id,
+          ...(state.legacy_available ? { recover_original: true } : {}) }),
       });
       if (!response?.machine_id || response.contribution_id !== state.contribution_id ||
           response.phase !== "registered" || !response.self_registration || response.admission?.grants_execution !== false) {
@@ -404,6 +405,25 @@ export function MemberContribution({ online, session }) {
     } catch (failure) {
       setError(errorMessage(failure) + " 请在本机用原账号继续，重复点击将核对同一台电脑。");
     } finally { setBusy(""); }
+  });
+  const [linkConsent, setLinkConsent] = useState(false);
+  const restoreLink = () => mutation.run(async () => {
+    if (!online || !linkConsent || !registered || !state?.can_restore_link || blocked || pendingRef.current.length) return;
+    setBusy("link"); setError(""); setNotice("");
+    try {
+      const result = await api("/local/v1/contribution/restore-link", {
+        method: "POST", body: JSON.stringify({ accepted: true, contribution_id: state.contribution_id,
+          machine_id: state.machine_id }),
+      });
+      if (result?.machine_id !== state.machine_id || result.contribution_id !== state.contribution_id ||
+          !result.legacy_registration || result.admission?.grants_execution !== false) {
+        throw new Error("原连接尚未确认，请刷新状态。");
+      }
+      setState(result);
+      setNotice(result.link_requested ? "已请求原连接服务运行。稍后刷新，查看中心是否收到连接。" : "中心已看到原连接端口。");
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally { setLinkConsent(false); setBusy(""); }
   });
   const connected = Boolean(!state?.self_registration && (state?.machine_id || state?.configured));
   const paused = state?.preferences?.paused ?? state?.paused;
@@ -419,23 +439,39 @@ export function MemberContribution({ online, session }) {
     {pending.map((checkpoint) => <section className="member-panel" key={checkpoint.operation_id} data-contribution-operation={checkpoint.operation_id}><h2>原接入请求待核对</h2><p>原编号 <code>{checkpoint.operation_id}</code> 已保留。重载后只查询此请求，不会重新配置机器。</p><button className="button" disabled={Boolean(busy)} onClick={() => recover(checkpoint)}>核对原接入请求</button>{notDelivered[checkpoint.operation_id] && <button className="button" disabled={Boolean(busy)} onClick={() => checkpoints(pendingRef.current.filter((item) => item.operation_id !== checkpoint.operation_id))}>结束已核实未送达的请求</button>}</section>)}
     {state?.policy_sync_pending && <p className="member-notice" role="status">本机暂停已生效，中心策略尚未同步。恢复连接并确认中心支持原回执后，再明确保存偏好或恢复接活。</p>}
     {registered ? <section className="member-panel" aria-label="电脑登记结果">
-      <h2>已添加这台电脑</h2>
+      <h2>{state.legacy_registration ? "已找回这台电脑" : "已添加这台电脑"}</h2>
       <p><code>{state.machine_id}</code></p>
       <p role="status">{state.registration_status === "unconfirmed" ? "已保留登记回执，当前未能核对中心状态。"
         : state.registration_status === "enabled" ? "中心已启用这台电脑，请到集群总览查看在线状态和实际任务。"
         : state.registration_status === "paused" ? "中心已保留本机配置，当前未启用新任务。"
         : "已登记，尚未接单。计算环境、许可和连接验收完成后，还需要你确认资源预算与可用时间。"}</p>
+      {state.legacy_registration && <>
+        <p>{state.listener === "observed" ? "中心已看到原连接端口。实际在线和接单情况以集群总览为准。"
+          : state.listener === "absent" ? "中心暂未看到这台电脑的原连接。"
+          : "当前未能核对原连接。请保持网络畅通，稍后刷新。"}</p>
+        {state.last_heartbeat_at && <p>最近一次机器心跳　{new Date(state.last_heartbeat_at).toLocaleString()}</p>}
+        {(state.owner_paused || state.center_paused) && <p>{state.owner_paused && state.center_paused
+          ? "机主和中心均已暂停接活。" : state.owner_paused ? "机主已暂停接活。" : "中心已暂停接活。"} 恢复连接会保留这些设置。</p>}
+        {state.can_restore_link && <div className="member-contribution-form">
+          <label className="member-consent"><input type="checkbox" checked={linkConsent} onChange={(event) => setLinkConsent(event.target.checked)} />
+            <span>我同意启动这台电脑已有的连接任务。Windows 可能要求管理员确认。不会新建服务或更改接活设置。</span></label>
+          <button className="button button-primary" disabled={Boolean(busy) || blocked || pending.length > 0 || !online || !linkConsent}
+            onClick={restoreLink}>{busy === "link" ? "正在核对原连接" : "恢复原连接"}</button>
+        </div>}
+      </>}
       <button className="button" disabled={Boolean(busy)} onClick={refresh}>刷新状态</button>
     </section> : connected ? <section className="member-panel"><header><h2>{state.machine_id || "我的计算节点"}</h2><span className="member-badge">{paused ? "已暂停接活" : state.message || state.status || "已接入"}</span></header><p>COMSOL：{state.comsol_version || state.runtime?.comsol_version || "等待检测"} · 验收：{state.admission?.message || state.admission?.status || "等待异步验收"}</p><p>注销后停止启动新单元，正在计算的单元继续排空；锁屏继续计算。</p><form className="member-resource-form" onSubmit={saveResources}><ResourceInputs cpus={cpus} setCpus={setCpus} memory={memory} setMemory={setMemory} memoryReserve={memoryReserve} setMemoryReserve={setMemoryReserve} /><ScheduleInputs schedule={schedule} setSchedule={editSchedule} timezone={timezone} setTimezone={setTimezone} /><button className="button" disabled={Boolean(busy) || blocked || pending.length > 0 || !online}>保存资源预算与时间</button></form><div className="member-actions"><button className="button button-primary" disabled={Boolean(busy) || blocked || pendingPause || pending.length > 0 && paused || (!online && paused)} onClick={() => preferences({ paused: !paused })}>{paused ? <Play size={16} /> : <Pause size={16} />}{paused ? "恢复接活" : "暂停接活"}</button><button className="button" disabled={Boolean(busy)} onClick={refresh}><RefreshCw size={16} />刷新接入状态</button></div></section>
       : <>
         {(registering || !state?.phase || state.phase === "not-configured") && <section className="member-panel member-contribution-form">
-          <h2>添加这台电脑</h2>
-          <p>使用已登录的课题组账号登记本机，无需邀请码。登记不会安装服务、启动计算或解除暂停。</p>
+          <h2>{state?.legacy_available ? "找回这台电脑" : "添加这台电脑"}</h2>
+          <p>{state?.legacy_available ? "发现原机登记。用原机主账号核对工作盘，即可沿用原机器和暂停设置。无需删除文件或索取邀请。"
+            : "使用已登录的课题组账号登记本机，无需邀请码。登记不会安装服务、启动计算或解除暂停。"}</p>
           <label className="member-consent"><input type="checkbox" checked={ownerConsent} onChange={(event) => setOwnerConsent(event.target.checked)} />
-            <span>我有权添加这台电脑，同意向本组中心登记设备名、CPU 线程数、内存和客户端版本。</span></label>
+            <span>{state?.legacy_available ? "我同意用机器编号和工作盘标记摘要向本组中心核对原登记。"
+              : "我有权添加这台电脑，同意向本组中心登记设备名、CPU 线程数、内存和客户端版本。"}</span></label>
           <button className="button button-primary" type="button" onClick={addComputer}
             disabled={Boolean(busy) || blocked || pending.length > 0 || !state?.contribution_id || !ownerConsent || !online}>
-            {busy === "register" ? "正在核对本机" : registering ? "继续原机登记" : "添加这台电脑"}</button>
+            {busy === "register" ? "正在核对本机" : state?.legacy_available ? "找回这台电脑" : registering ? "继续原机登记" : "添加这台电脑"}</button>
         </section>}
         {!registering && <details className="member-panel" open={Boolean(state?.phase && state.phase !== "not-configured")}>
         <summary>已有私密邀请或原接入记录</summary>

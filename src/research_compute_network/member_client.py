@@ -958,7 +958,7 @@ def create_member_app(*, state_root: Path | None = None, credential_store=None,
             raise HTTPException(403, "贡献计算的机主角色已撤销，请联系原中心管理员")
         if session["online"] and state.get("machine_id"):
             try:
-                machine = client._request("GET", "/v1/machines/" + state["machine_id"])
+                machine = client._request("GET", "/v1/machines/" + state["machine_id"] + "/policy-revision")
             except RcnApiError as exc:
                 if not offline or exc.status in {401, 403, 404}:
                     raise
@@ -983,6 +983,13 @@ def create_member_app(*, state_root: Path | None = None, credential_store=None,
                 if exc.status == 409:
                     raise HTTPException(409, "原机器身份冲突，请保留原登记和接入文件。") from None
                 raise
+
+    @app.post("/local/v1/contribution/restore-link")
+    def restore_computer_connection(payload: dict):
+        with broker.lock:
+            actor, client = contribution_identity(registration=True)
+        # The Windows prompt must not hold the submission/collection broker.
+        return contribution.restore_connection(payload, client=client, actor_id=actor["actor_id"])
 
     @app.get("/local/v1/contribution")
     def contribution_status():

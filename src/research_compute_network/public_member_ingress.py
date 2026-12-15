@@ -26,6 +26,7 @@ _PUBLIC = (
     (frozenset({"PUT", "GET"}), re.compile(r"^/v1/member-pairings/" + _ID + r"$")),
 )
 _AUTHENTICATED = (
+    ({"POST"}, r"^/v1/me/computers/recover$"),
     ({"PUT", "GET"}, r"^/v1/me/computers/[0-9a-f]{32}$"),
     ({"GET"}, r"^/(?:health|v1/(?:me|profiles|projects|project-registrations|origin-adapters|origin-transfer|execution-runtime))$"),
     ({"GET"}, r"^/v1/me/(?:submission-policy|compute-credits|credits|enrollments)$"),

@@ -84,6 +84,22 @@ class ContributionManager:
             control = _read_json(Path(state["identity"]["member_root"]) / "owner-control/state.json")
             result["paused"] = control["paused"]
             result["preferences"] = {**state.get("preferences", {}), "paused": control["paused"]}
+        from . import member_legacy_recovery as recovery
+        if state["phase"] == "not-configured":
+            result["legacy_available"] = recovery.installed(self.root.parent.parent)
+        if state.get("legacy_registration"):
+            result.update(self_registration=True, legacy_registration=True,
+                          admission={"state": "registration_only", "grants_execution": False},
+                          registration_status="unconfirmed")
+            result.pop("work_root", None)  # The unconfigured default is not the original root.
+            if client and actor_id:
+                try:
+                    remote, _ = recovery.match(self.root.parent.parent, client, actor_id,
+                                              state["machine_id"], state["original_root_sha256"])
+                except (RcnApiError, OSError):
+                    return result
+                result.update(recovery.public_status(remote))
+            return result
         if state.get("self_registration") and state["phase"] in {"registering", "registered"}:
             result["self_registration"] = True
             if client is not None and state["phase"] == "registered":
@@ -117,7 +133,10 @@ class ContributionManager:
         from uuid import UUID
         from .member_enrollment import self_device_ids, https_origin
         from fastapi import HTTPException
-        if (set(payload) != {"accepted", "contribution_id"} or payload["accepted"] is not True):
+        if (set(payload) not in ({"accepted", "contribution_id"},
+                                 {"accepted", "contribution_id", "recover_original"})
+                or payload["accepted"] is not True
+                or "recover_original" in payload and payload["recover_original"] is not True):
             raise ValueError("explicit_owner_registration_required")
         with self.mutations, storage._exclusive(self.root):
             state = self.read()
@@ -130,13 +149,23 @@ class ContributionManager:
                     or (self.root / "invitation.json").exists()
                     or self.store.pending(actor_id=actor_id, center_url=center)):
                 raise HTTPException(409, "请保留原机器，先核对已有接入记录。")
-            if state["phase"] == "not-configured":
-                # An older installation owns a separate identity. Never create
-                # a replacement merely because it is paused or its link is down.
-                base = self.root.parent.parent
-                if ((base / "machine.json").exists() or
-                        (base / "member-registration" / "registration.json").exists()):
-                    raise HTTPException(409, "检测到旧版机器登记，请保留原身份和暂停状态，恢复原机连接。")
+            from . import member_legacy_recovery as recovery
+            home = self.root.parent.parent
+            if payload.get("recover_original") is True:
+                if (not state.get("legacy_registration") and state["phase"] != "not-configured"
+                        or (self.root / "owner-registration.json").exists()
+                        or (self.root / "registration").exists()):
+                    raise HTTPException(409, "请继续已有的接入流程。")
+                remote, fingerprint = recovery.match(home, client, actor_id,
+                    state.get("machine_id"), state.get("original_root_sha256"))
+                status = recovery.public_status(remote)
+                if not state.get("legacy_registration"):
+                    state = self.save(state, actor_id=actor_id, center_url=center, phase="registered",
+                        self_registration=True, legacy_registration=True, paused=status["paused"],
+                        machine_id=remote["machine_id"], original_root_sha256=fingerprint)
+                return {**self.present(state, actor_id=actor_id), **status}
+            if state.get("legacy_registration") or recovery.installed(home):
+                raise HTTPException(409, "检测到旧版机器登记，请刷新后选择找回这台电脑。")
             device = UUID(state["root_uuid"]).hex
             enrollment_id, machine_id = self_device_ids(actor_id, device)
             if state.get("machine_id") and state["machine_id"] != machine_id:
@@ -166,6 +195,28 @@ class ContributionManager:
                                   registration_root=str(journal), paused=True)
             return self.present(state, actor_id=actor_id)
 
+    def restore_connection(self, payload, *, client, actor_id):
+        from fastapi import HTTPException
+        from . import member_legacy_recovery as recovery
+        with self.mutations, storage._exclusive(self.root):
+            state = self.read()
+            self._scope(state, client=client, actor_id=actor_id)
+            if (set(payload) != {"accepted", "contribution_id", "machine_id"}
+                    or payload["accepted"] is not True or not state.get("legacy_registration")
+                    or state["phase"] != "registered" or payload["machine_id"] != state["machine_id"]
+                    or payload["contribution_id"] != state["root_uuid"]
+                    or self.store.pending(actor_id=actor_id, center_url=client.base_url.rstrip("/"))):
+                raise HTTPException(409, "请先核对本机原登记。")
+            remote, _ = recovery.match(self.root.parent.parent, client, actor_id,
+                                       state["machine_id"], state["original_root_sha256"])
+            status = recovery.public_status(remote)
+            if status["listener"] == "observed":
+                return {**self.present(state, actor_id=actor_id), **status, "link_requested": False}
+            if not status["can_restore_link"]:
+                raise HTTPException(409, "原连接任务尚未核实。请刷新本机状态。")
+            recovery.restore(self.root, remote["return_status"]["binding"])
+            return {**self.present(state, client=client, actor_id=actor_id), "link_requested": True}
+
     def setup(self, payload, *, client, actor_id):
         if payload.get("accepted") is not True:
             raise ValueError("explicit_member_compute_consent_required")
@@ -187,6 +238,8 @@ class ContributionManager:
         if payload.get("reserved_cpu_percent", 25) < 25 or payload.get("min_free_disk_mb", 10240) != 10240:
             raise ValueError("member_compute_reserve_below_contract")
         state = self.read()
+        if state.get("self_registration"):
+            raise ValueError("original_device_required")
         if payload.get("work_root") not in {"", None, state["work_root"]}:
             raise ValueError("member_compute_use_displayed_managed_directory")
         invitation_path = self.root / "invitation.json"
