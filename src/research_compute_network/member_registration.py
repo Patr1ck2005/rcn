@@ -325,7 +325,7 @@ def _facts() -> DeviceFacts:
 
 
 def register_member(invitation_path: Path, *, state_root: Path | None = None,
-                    expected_invitation_sha256: str | None = None) -> dict:
+                    expected_invitation_sha256: str | None = None, owner_client=None, device=None) -> dict:
     """One bounded exchange; repeat this command after any uncertain response."""
     try:
         raw = _read_bytes(Path(invitation_path))
@@ -387,7 +387,16 @@ def register_member(invitation_path: Path, *, state_root: Path | None = None,
         # Verify both surviving files before consuming the one-time authority.
         if _read_bytes(journal_path) != journal_raw or _read_bytes(token_path) != credential:
             raise MemberRegistrationError('registration_state_changed')
-        result = _post_exchange(invitation.control_plane_url, request.private_document())
+        if owner_client is None:
+            result = _post_exchange(invitation.control_plane_url, request.private_document())
+        else:
+            from .member_enrollment import self_device_ids
+            if (not isinstance(device, str) or len(device) != 32 or any(c not in "0123456789abcdef" for c in device)
+                    or invitation.control_plane_url != owner_client.base_url.rstrip("/")
+                    or (invitation.enrollment_id, invitation.machine_id) != self_device_ids(invitation.owner_user_id, device)):
+                raise MemberRegistrationError("self_registration_identity_changed")
+            result = owner_client._request("PUT", "/v1/me/computers/" + device,
+                        {**request.private_document(), "accept_registration": True})
         try:
             receipt = MemberRegistrationReceipt.model_validate(result)
             if (receipt.machine_id != invitation.machine_id or receipt.owner_user_id != invitation.owner_user_id

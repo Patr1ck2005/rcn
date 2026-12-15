@@ -142,21 +142,21 @@ describe("format helpers", () => {
       work_units: [
         {
           attempts: [
-            { state: "completed", machine_id: "zlrx", started_at: "2026-08-31T08:00:00Z", finished_at: "2026-08-31T08:34:00Z" },
-            { state: "running", machine_id: "yl-office", started_at: "2026-08-31T08:10:00Z" },
+            { state: "completed", machine_id: "worker_a", started_at: "2026-08-31T08:00:00Z", finished_at: "2026-08-31T08:34:00Z" },
+            { state: "running", machine_id: "worker_b", started_at: "2026-08-31T08:10:00Z" },
           ],
         },
         {
           attempts: [
-            { state: "failed", machine_id: "yl-office", started_at: "2026-08-31T07:00:00Z", finished_at: "2026-08-31T08:00:00Z" },
-            { state: "completed", machine_id: "yl-office", started_at: "2026-08-31T08:00:00Z", finished_at: "2026-08-31T10:00:00Z" },
+            { state: "failed", machine_id: "worker_b", started_at: "2026-08-31T07:00:00Z", finished_at: "2026-08-31T08:00:00Z" },
+            { state: "completed", machine_id: "worker_b", started_at: "2026-08-31T08:00:00Z", finished_at: "2026-08-31T10:00:00Z" },
           ],
         },
       ],
     };
     const durations = jobMachineDurations(job);
-    expect(durations.zlrx).toEqual({ count: 1, totalMinutes: 34, maxMinutes: 34 });
-    expect(durations["yl-office"]).toEqual({ count: 1, totalMinutes: 120, maxMinutes: 120 });
+    expect(durations.worker_a).toEqual({ count: 1, totalMinutes: 34, maxMinutes: 34 });
+    expect(durations["worker_b"]).toEqual({ count: 1, totalMinutes: 120, maxMinutes: 120 });
     // Missing or inverted timestamps never fabricate samples.
     expect(jobMachineDurations({
       work_units: [{
@@ -200,12 +200,12 @@ describe("format helpers", () => {
       work_units: [
         {
           attempts: [
-            { state: "completed", machine_id: "zlrx", assigned_at: "2026-08-31T08:00:00Z", started_at: "2026-08-31T08:01:00Z", finished_at: "2026-08-31T08:30:00Z" },
-            { state: "failed", machine_id: "yl", started_at: "2026-08-31T08:00:00Z", finished_at: "2026-08-31T08:02:00Z" },
+            { state: "completed", machine_id: "worker_a", assigned_at: "2026-08-31T08:00:00Z", started_at: "2026-08-31T08:01:00Z", finished_at: "2026-08-31T08:30:00Z" },
+            { state: "failed", machine_id: "worker_b", started_at: "2026-08-31T08:00:00Z", finished_at: "2026-08-31T08:02:00Z" },
           ],
         },
         {
-          attempts: [{ state: "completed", machine_id: "yl", assigned_at: "2026-08-31T08:05:00Z", finished_at: "2026-08-31T09:00:00Z" }],
+          attempts: [{ state: "completed", machine_id: "worker_b", assigned_at: "2026-08-31T08:05:00Z", finished_at: "2026-08-31T09:00:00Z" }],
         },
       ],
     };

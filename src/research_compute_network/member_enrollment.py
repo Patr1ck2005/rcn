@@ -67,6 +67,12 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
 
+def self_device_ids(owner: str, device: str) -> tuple[str, str]:
+    key = hashlib.sha256(json.dumps(["rcn-owner-device-v1", owner, device],
+        ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()[:32]
+    return "self-" + key, "MEMBER-" + key
+
+
 class DeviceFacts(StrictModel):
     hostname: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
     total_cpus: int = Field(ge=1, le=4096, strict=True)
@@ -246,7 +252,62 @@ class MemberEnrollmentService:
             owner_user_id=record.owner_user_id, credential_id=record.exchange_credential_id,
             request_sha256=record.exchange_request_sha256, registered_at=record.used_at)
 
-    def exchange(self, request: MemberExchangeRequest) -> MemberRegistrationReceipt:
+    def register_own(self, request: MemberExchangeRequest, *, context, device: str,
+                     origin: str) -> MemberRegistrationReceipt:
+        """Authenticated personal registration, no externally redeemable invitation.
+
+        The device creates both high-entropy secrets before sending. The journal,
+        enrollment and machine credential keep the v2 recovery contract. The
+        center creates and spends the enrollment in one write transaction.
+        """
+        from .models import ApiTokenRecord
+        owner = context.actor_id
+        if (not context.credential_id or "api" not in context.scopes or "agent" in context.scopes
+                or UserRole.MEMBER not in context.roles or not re.fullmatch(r"[a-f0-9]{32}", device)):
+            raise EnrollmentUnavailable()
+        expected, machine_id = self_device_ids(owner, device)
+        if request.enrollment_id != expected:
+            raise EnrollmentUnavailable()
+        now = datetime.now(timezone.utc)
+        secret = request.enrollment_code.get_secret_value()
+        if secrets.compare_digest(secret, request.device_credential.get_secret_value()):
+            raise EnrollmentUnavailable()
+        with self.repository.atomic_write():
+            with self.repository._session() as session:
+                personal = session.get(TokenRow, context.credential_id, with_for_update=True)
+                if personal is None or not personal.active or personal.user_id != owner:
+                    raise EnrollmentUnavailable()
+                active = ApiTokenRecord.model_validate(personal.payload)
+                if (not active.is_active() or active.user_id != owner or "agent" in active.scopes
+                        or "api" not in active.scopes or UserRole.MEMBER not in self._user(session, owner).roles):
+                    raise EnrollmentUnavailable()
+                row = session.get(EnrollmentRow, expected, with_for_update=True)
+                if row is None:
+                    # The route is always self-only. Never accept roles, labels,
+                    # machine IDs, project permissions or capacity from the caller.
+                    hashed = secret_hash(secret)
+                    if (session.scalar(select(TokenRow.token_id).where(TokenRow.token_hash == hashed))
+                            or session.scalar(select(MachineCredentialRow.credential_id).where(
+                                MachineCredentialRow.token_hash == hashed))):
+                        raise EnrollmentUnavailable()
+                    record = EnrollmentRecord(enrollment_id=expected, registration_mode=MODE,
+                        issued_by=owner, owner_user_id=owner, invited_machine_id=machine_id,
+                        registration_url=https_origin(origin), code_hash=invite_hash(secret),
+                        requested_capabilities={"submitter", "worker"}, expires_at=now + timedelta(minutes=5))
+                    session.add(EnrollmentRow(enrollment_id=expected, code_hash=record.code_hash,
+                        owner_user_id=owner, expires_at=record.expires_at, used=False,
+                        payload=record.model_dump(mode="json")))
+                    self._audit(session, "member.computer_requested", owner, expected,
+                                machine_id=machine_id, grants_execution=False)
+                    session.flush()
+                else:
+                    record = EnrollmentRecord.model_validate(row.payload)
+                    if (not row.used or record.owner_user_id != owner or record.issued_by != owner
+                            or record.invited_machine_id != machine_id or record.registration_url != origin):
+                        raise EnrollmentUnavailable()
+                return self.exchange(request, self_owner=owner)
+
+    def exchange(self, request: MemberExchangeRequest, *, self_owner: str | None = None) -> MemberRegistrationReceipt:
         digest = request.request_hash()
         token_hash = secret_hash(request.device_credential.get_secret_value())
         code_hash = invite_hash(request.enrollment_code.get_secret_value())
@@ -272,7 +333,12 @@ class MemberEnrollmentService:
                 if invitation_collision is not None:
                     raise EnrollmentUnavailable()
                 owner = self._user(session, record.owner_user_id)
-                if "worker" in record.requested_capabilities and UserRole.MACHINE_OWNER not in owner.roles:
+                if self_owner is not None:
+                    if (not record.enrollment_id.startswith("self-") or self_owner != owner.user_id
+                            or self_owner != record.issued_by or self.repository._transaction_session() is None):
+                        raise EnrollmentUnavailable()
+                elif record.enrollment_id.startswith("self-") or (
+                        "worker" in record.requested_capabilities and UserRole.MACHINE_OWNER not in owner.roles):
                     raise EnrollmentUnavailable()
                 if record.used_at is not None:
                     credential_row = session.scalar(select(MachineCredentialRow).where(

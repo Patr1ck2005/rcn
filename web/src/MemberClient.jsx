@@ -386,7 +386,26 @@ export function MemberContribution({ online, session }) {
     if (!online && changes.paused !== true) return;
     await perform("preferences", changes, changes.paused === true ? "pause" : changes.paused === false ? "resume" : "preferences");
   });
-  const connected = Boolean(state?.machine_id || state?.configured);
+  const [ownerConsent, setOwnerConsent] = useState(false);
+  const registered = state?.self_registration && state.phase === "registered";
+  const registering = state?.self_registration && state.phase === "registering";
+  const addComputer = () => mutation.run(async () => {
+    if (!online || !state?.contribution_id || !ownerConsent || blocked || pendingRef.current.length) return;
+    setBusy("register"); setError(""); setNotice("");
+    try {
+      const response = await api("/local/v1/contribution/computer", {
+        method: "PUT", body: JSON.stringify({ accepted: true, contribution_id: state.contribution_id }),
+      });
+      if (!response?.machine_id || response.contribution_id !== state.contribution_id ||
+          response.phase !== "registered" || !response.self_registration || response.admission?.grants_execution !== false) {
+        throw new Error("未确认本机登记结果，请保留原记录。");
+      }
+      setState(response); setOwnerConsent(false);
+    } catch (failure) {
+      setError(errorMessage(failure) + " 请在本机用原账号继续，重复点击将核对同一台电脑。");
+    } finally { setBusy(""); }
+  });
+  const connected = Boolean(!state?.self_registration && (state?.machine_id || state?.configured));
   const paused = state?.preferences?.paused ?? state?.paused;
   const pendingPause = pending.some((item) => item.action === "pause");
   const saveResources = (event) => {
@@ -399,8 +418,28 @@ export function MemberContribution({ online, session }) {
     {notice && <p role="status">{notice}</p>}
     {pending.map((checkpoint) => <section className="member-panel" key={checkpoint.operation_id} data-contribution-operation={checkpoint.operation_id}><h2>原接入请求待核对</h2><p>原编号 <code>{checkpoint.operation_id}</code> 已保留。重载后只查询此请求，不会重新配置机器。</p><button className="button" disabled={Boolean(busy)} onClick={() => recover(checkpoint)}>核对原接入请求</button>{notDelivered[checkpoint.operation_id] && <button className="button" disabled={Boolean(busy)} onClick={() => checkpoints(pendingRef.current.filter((item) => item.operation_id !== checkpoint.operation_id))}>结束已核实未送达的请求</button>}</section>)}
     {state?.policy_sync_pending && <p className="member-notice" role="status">本机暂停已生效，中心策略尚未同步。恢复连接并确认中心支持原回执后，再明确保存偏好或恢复接活。</p>}
-    {connected ? <section className="member-panel"><header><h2>{state.machine_id || "我的计算节点"}</h2><span className="member-badge">{paused ? "已暂停接活" : state.message || state.status || "已接入"}</span></header><p>COMSOL：{state.comsol_version || state.runtime?.comsol_version || "等待检测"} · 验收：{state.admission?.message || state.admission?.status || "等待异步验收"}</p><p>注销后停止启动新单元，正在计算的单元继续排空；锁屏继续计算。</p><form className="member-resource-form" onSubmit={saveResources}><ResourceInputs cpus={cpus} setCpus={setCpus} memory={memory} setMemory={setMemory} memoryReserve={memoryReserve} setMemoryReserve={setMemoryReserve} /><ScheduleInputs schedule={schedule} setSchedule={editSchedule} timezone={timezone} setTimezone={setTimezone} /><button className="button" disabled={Boolean(busy) || blocked || pending.length > 0 || !online}>保存资源预算与时间</button></form><div className="member-actions"><button className="button button-primary" disabled={Boolean(busy) || blocked || pendingPause || pending.length > 0 && paused || (!online && paused)} onClick={() => preferences({ paused: !paused })}>{paused ? <Play size={16} /> : <Pause size={16} />}{paused ? "恢复接活" : "暂停接活"}</button><button className="button" disabled={Boolean(busy)} onClick={refresh}><RefreshCw size={16} />刷新接入状态</button></div></section>
-      : <form className="member-panel member-contribution-form" onSubmit={setup}><h2>使用私密机器邀请接入</h2><p>电脑需要已有 COMSOL 6.4。客户端会检测安装与许可，并在安装必要组件时请求 Windows 管理员确认。</p><label>私密 v2 机器邀请<textarea value={invite} onChange={(event) => setInvite(event.target.value)} required autoComplete="off" /></label><label>计算工作目录<input value={workRoot} readOnly /></label><p>首版使用专用账户的受管计算目录。</p><ResourceInputs cpus={cpus} setCpus={setCpus} memory={memory} setMemory={setMemory} memoryReserve={memoryReserve} setMemoryReserve={setMemoryReserve} /><ScheduleInputs schedule={schedule} setSchedule={editSchedule} timezone={timezone} setTimezone={setTimezone} /><p>至少保留 25% 调度线程预算和 10 GiB 磁盘空间供你使用。</p><label className="member-consent"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} required /><span>我同意在所设资源范围内贡献计算，并保留随时暂停的权利。</span></label><button className="button button-primary" disabled={Boolean(busy) || blocked || pending.length > 0 || !consent || !workRoot || !online}><Cpu size={16} />{busy === "setup" ? "正在配置接入" : "同意并接入计算"}</button></form>}
+    {registered ? <section className="member-panel" aria-label="电脑登记结果">
+      <h2>已添加这台电脑</h2>
+      <p><code>{state.machine_id}</code></p>
+      <p role="status">{state.registration_status === "unconfirmed" ? "已保留登记回执，当前未能核对中心状态。"
+        : state.registration_status === "enabled" ? "中心已启用这台电脑，请到集群总览查看在线状态和实际任务。"
+        : state.registration_status === "paused" ? "中心已保留本机配置，当前未启用新任务。"
+        : "已登记，尚未接单。计算环境、许可和连接验收完成后，还需要你确认资源预算与可用时间。"}</p>
+      <button className="button" disabled={Boolean(busy)} onClick={refresh}>刷新状态</button>
+    </section> : connected ? <section className="member-panel"><header><h2>{state.machine_id || "我的计算节点"}</h2><span className="member-badge">{paused ? "已暂停接活" : state.message || state.status || "已接入"}</span></header><p>COMSOL：{state.comsol_version || state.runtime?.comsol_version || "等待检测"} · 验收：{state.admission?.message || state.admission?.status || "等待异步验收"}</p><p>注销后停止启动新单元，正在计算的单元继续排空；锁屏继续计算。</p><form className="member-resource-form" onSubmit={saveResources}><ResourceInputs cpus={cpus} setCpus={setCpus} memory={memory} setMemory={setMemory} memoryReserve={memoryReserve} setMemoryReserve={setMemoryReserve} /><ScheduleInputs schedule={schedule} setSchedule={editSchedule} timezone={timezone} setTimezone={setTimezone} /><button className="button" disabled={Boolean(busy) || blocked || pending.length > 0 || !online}>保存资源预算与时间</button></form><div className="member-actions"><button className="button button-primary" disabled={Boolean(busy) || blocked || pendingPause || pending.length > 0 && paused || (!online && paused)} onClick={() => preferences({ paused: !paused })}>{paused ? <Play size={16} /> : <Pause size={16} />}{paused ? "恢复接活" : "暂停接活"}</button><button className="button" disabled={Boolean(busy)} onClick={refresh}><RefreshCw size={16} />刷新接入状态</button></div></section>
+      : <>
+        {(registering || !state?.phase || state.phase === "not-configured") && <section className="member-panel member-contribution-form">
+          <h2>添加这台电脑</h2>
+          <p>使用已登录的课题组账号登记本机，无需邀请码。登记不会安装服务、启动计算或解除暂停。</p>
+          <label className="member-consent"><input type="checkbox" checked={ownerConsent} onChange={(event) => setOwnerConsent(event.target.checked)} />
+            <span>我有权添加这台电脑，同意向本组中心登记设备名、CPU 线程数、内存和客户端版本。</span></label>
+          <button className="button button-primary" type="button" onClick={addComputer}
+            disabled={Boolean(busy) || blocked || pending.length > 0 || !state?.contribution_id || !ownerConsent || !online}>
+            {busy === "register" ? "正在核对本机" : registering ? "继续原机登记" : "添加这台电脑"}</button>
+        </section>}
+        {!registering && <details className="member-panel" open={Boolean(state?.phase && state.phase !== "not-configured")}>
+        <summary>已有私密邀请或原接入记录</summary>
+        <form className="member-contribution-form" onSubmit={setup}><h2>使用私密机器邀请接入</h2><p>电脑需要已有 COMSOL 6.4。客户端会检测安装与许可，并在安装必要组件时请求 Windows 管理员确认。</p><label>私密 v2 机器邀请<textarea value={invite} onChange={(event) => setInvite(event.target.value)} required autoComplete="off" /></label><label>计算工作目录<input value={workRoot} readOnly /></label><p>首版使用专用账户的受管计算目录。</p><ResourceInputs cpus={cpus} setCpus={setCpus} memory={memory} setMemory={setMemory} memoryReserve={memoryReserve} setMemoryReserve={setMemoryReserve} /><ScheduleInputs schedule={schedule} setSchedule={editSchedule} timezone={timezone} setTimezone={setTimezone} /><p>至少保留 25% 调度线程预算和 10 GiB 磁盘空间供你使用。</p><label className="member-consent"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} required /><span>我同意在所设资源范围内贡献计算，并保留随时暂停的权利。</span></label><button className="button button-primary" disabled={Boolean(busy) || blocked || pending.length > 0 || !consent || !workRoot || !online}><Cpu size={16} />{busy === "setup" ? "正在配置接入" : "同意并接入计算"}</button></form></details>}</>}
   </main>;
 }
 

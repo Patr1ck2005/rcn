@@ -38,6 +38,12 @@ async function boot(page, options = {}) {
     const json = (value, status = 200) => route.fulfill({ json: value, status });
     if (state.scopeChanged) return json({ detail: "original identity or center changed" }, 403);
     if (url.pathname === "/local/v1/contribution") return json(state.contribution);
+    if (url.pathname === "/local/v1/contribution/computer") {
+      state.effects += 1;
+      state.contribution = { ...state.contribution, machine_id: "MEMBER-MYDEVICE", phase: "registered",
+        self_registration: true, admission: { grants_execution: false }, paused: true };
+      return json(state.contribution);
+    }
     if (url.pathname.includes("/contribution/operations/")) {
       if (state.receiptOffline) return json({ detail: "receipt read offline" }, 503);
       const result = state.operations.get(url.pathname.split("/").at(-1));
@@ -67,7 +73,26 @@ async function boot(page, options = {}) {
   return state;
 }
 
+test("personal registration requires consent, no invitation or browser secret, no worker start", async ({ page }) => {
+  const state = await boot(page);
+  const add = page.getByRole("button", { name: "添加这台电脑", exact: true });
+  await expect(add).toBeDisabled();
+  await expect(page.getByLabel("私密 v2 机器邀请")).not.toBeVisible();
+  await page.getByLabel("我有权添加这台电脑", { exact: false }).check();
+  await add.evaluate((button) => { button.click(); button.click(); });
+  await expect(page.getByText("已添加这台电脑")).toBeVisible();
+  await expect(page.getByText(/已登记，尚未接单/)).toBeVisible();
+  await expect(page.getByText("MEMBER-MYDEVICE")).toBeVisible();
+  expect(state.calls.filter(x => x.method === "PUT")).toEqual([{ method: "PUT",
+    path: "/local/v1/contribution/computer", body: { accepted: true, contribution_id: contributionId } }]);
+  await page.reload();
+  await expect(page.getByText("已添加这台电脑")).toBeVisible();
+  expect(state.effects).toBe(1);
+  await expect(page.getByText("恢复接活")).toHaveCount(0);
+});
+
 async function submit(page) {
+  await page.getByText("已有私密邀请或原接入记录").click();
   await page.getByLabel("私密 v2 机器邀请").fill(invitation);
   await page.getByLabel("我同意在所设资源范围内贡献计算").check();
   await page.getByRole("button", { name: "同意并接入计算", exact: true }).evaluate((button) => { button.click(); button.click(); });
@@ -109,6 +134,7 @@ test("unknown setup survives reload without restarting and clears the delivered 
   await page.reload();
   await expect(page.locator("[data-contribution-operation]")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "结束已核实未送达的请求", exact: true })).toHaveCount(0);
+  await page.getByText("已有私密邀请或原接入记录").click();
   await page.getByLabel("私密 v2 机器邀请").fill(invitation);
   await page.getByLabel("我同意在所设资源范围内贡献计算").check();
   await expect(page.getByRole("button", { name: "同意并接入计算", exact: true })).toBeDisabled();
@@ -124,6 +150,8 @@ for (const change of ["actor", "center"]) test(`${change} change hides old recov
   await page.evaluate((kind) => window.setContributionScope(kind === "actor" ? { actor: { actor_id: "bob" } } : { center_url: "https://another.example" }), change);
   await expect(page.getByRole("alert")).toContainText("original identity or center changed");
   await expect(page.locator("[data-contribution-operation]")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "添加这台电脑", exact: true })).toBeDisabled();
+  await page.getByText("已有私密邀请或原接入记录").click();
   await expect(page.getByRole("button", { name: "同意并接入计算", exact: true })).toBeDisabled();
   expect(state.calls.filter((call) => call.path.includes("/operations/")).length).toBe(reads);
   expect(state.posts).toHaveLength(1);

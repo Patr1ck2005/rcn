@@ -222,6 +222,7 @@ test("reimporting the same ZIP restores the original submission after a page res
 test("optional contribution requires consent and resource edits preserve owner pause", async ({ page }) => {
   const fixture = await memberApiFixture(page);
   await page.goto("/app/contribution");
+  await page.getByText("已有私密邀请或原接入记录").click();
   await expect(page.getByRole("button", { name: "同意并接入计算" })).toBeDisabled();
   await page.getByLabel("私密 v2 机器邀请").fill("private-test-invite");
   await expect(page.getByLabel("计算工作目录")).toHaveAttribute("readonly");

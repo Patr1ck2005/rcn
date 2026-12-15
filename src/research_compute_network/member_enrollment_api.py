@@ -5,7 +5,7 @@ import asyncio
 import json
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .auth import AuthContext, require_role
@@ -66,6 +66,10 @@ async def _body(request: Request, model, *, with_payload=False):
     except (ValueError, ValidationError, UnicodeError, RecursionError):
         # Never return ValidationError.errors(): it may include raw secret inputs.
         _reject("invalid_enrollment_request", 422)
+
+
+class OwnerRequest(MemberExchangeRequest):
+    accept_registration: bool = Field(strict=True)
 
 
 def build_member_enrollment_router(*, repository, auth, dataset_mode: str, verification_root) -> APIRouter:
@@ -130,6 +134,54 @@ def build_member_enrollment_router(*, repository, auth, dataset_mode: str, verif
         except EnrollmentUnavailable:
             _reject("invitation_unavailable")
         return JSONResponse(result, headers=HEADERS)
+
+    @router.get("/v1/me/computers/{device}")
+    def own_computer(device: str, request: Request, context: AuthContext = Depends(auth.actor)):
+        from .member_enrollment import self_device_ids
+        import re
+        enabled()
+        if request.url.scheme != "https":
+            _reject("enrollment_requires_https", 400)
+        if (not context.credential_id or UserRole.MEMBER not in context.roles
+                or "agent" in context.scopes or "api" not in context.scopes):
+            _reject("personal_member_required", 403)
+        if not re.fullmatch("[0-9a-f]{32}", device):
+            _reject("computer_not_found", 404)
+        _, mid = self_device_ids(context.actor_id, device)
+        machine = repository.get_machine(mid)
+        policy = repository.get_policy(mid)
+        if (not machine or not policy or machine.owner_user_id != context.actor_id
+                or policy.owner_user_id != context.actor_id):
+            _reject("computer_not_found", 404)
+        config = repository.get_machine_execution_config(mid)
+        return JSONResponse({"machine_id": mid, "owner_user_id": context.actor_id,
+            "execution_configured": bool(config), "enabled": bool(config and config.enabled),
+            "owner_mode": policy.owner_mode.value,
+            "admin_mode": policy.admin_mode_override.value if policy.admin_mode_override else None},
+            headers=HEADERS)
+
+    @router.put("/v1/me/computers/{device}")
+    async def add_computer(device: str, request: Request, context: AuthContext = Depends(auth.actor)):
+        # Only the existing authenticated personal API. No public management
+        # routes, proxy header overrides, project approvals or admin tokens.
+        from .public_member_ingress import member_ingress_settings
+        enabled()
+        if (not context.credential_id or UserRole.MEMBER not in context.roles
+                or "agent" in context.scopes or "api" not in context.scopes):
+            _reject("personal_member_required", 403)
+        settings = member_ingress_settings(Path(verification_root).parent.parent)
+        if not settings["enabled"]:
+            _reject("member_computer_registration_disabled", 503)
+        body = await _body(request, OwnerRequest)
+        if body.accept_registration is not True:
+            _reject("explicit_owner_consent_required", 422)
+        body = MemberExchangeRequest.model_validate(body.model_dump(exclude={"accept_registration"}))
+        try:
+            result = await run_in_threadpool(service.register_own, body, context=context,
+                device=device, origin=settings["public_url"])
+        except EnrollmentUnavailable:
+            _reject("member_computer_identity_conflict")
+        return JSONResponse(result.model_dump(mode="json"), headers=HEADERS)
 
     @router.post(EXCHANGE_PATH)
     async def exchange(request: Request):

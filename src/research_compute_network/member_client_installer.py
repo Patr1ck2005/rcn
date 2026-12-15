@@ -23,7 +23,7 @@ from .member_installer import _makensis
 from .universal_installer import _regular, _validate_archive_paths, _wheel_identity, _sha
 from .member_release_catalog import PUBLIC_RELEASE
 
-MEMBER_NOTICE = 'Research Compute Network 成员客户端\n\n安装 → 导入本人私密接入包 → 选择 Agent 并生成接续说明。\n本 Setup 已包含运行环境与离线帮助，无需旁置 runtime ZIP、准备 CMD 或第二份 Agent token。\n通用安装包不含个人秘密；个人接入包仅私发本人。连接、自检和恢复均在客户端完成。\n贡献电脑为可选流程，需要已有 COMSOL 6.4；重装或重新登录不会解除机主暂停。\n升级保留原身份、Agent、任务和下载操作；卸载先排空并保留身份及结果。\n\n陌生 Windows、UAC、重启和新成员真实科学试算尚待现场验收。\n本包未购买代码签名证书，请核对管理员公布的 SHA-256。\n\nPublic preview: no scientific runtime, model, solver installation or operator approval is bundled. Operators supply approved execution separately. Third-party components retain their own license notices.\n'
+MEMBER_NOTICE = 'Research Compute Network 成员客户端\n\n安装后使用个人账号连接本组中心。首次入组需完成登录配对。\n本 Setup 已包含运行环境与离线帮助，无需旁置 runtime ZIP、准备 CMD 或第二份 Agent token。\n已入组成员可以在“贡献计算”中自行添加本机，无需管理员逐台发送邀请。\n登记本机不会启动计算。实际求解还需可用许可、运行环境、连接验收和机主同意。\n升级保留原身份、Agent、任务和下载操作；卸载先排空并保留身份及结果。\n\n陌生 Windows、UAC、重启和新成员真实科学试算尚待现场验收。\n本包未购买代码签名证书，请核对管理员公布的 SHA-256。\n\nPublic preview: no scientific runtime, model, solver installation or operator approval is bundled. Operators supply approved execution separately. Third-party components retain their own license notices.\n'
 
 
 NSIS = r'''!include "MUI2.nsh"

@@ -43,7 +43,7 @@ The legacy `configure` CLI remains an advanced recovery option with a hidden pro
 
 ## Contribute a machine
 
-Compute participation is optional and separate from permission to submit jobs. Your operator must provide a compatible machine invitation and approved runtime setup. In the current Windows scientific route, COMSOL 6.4 and a suitable license must already be available.
+Compute participation is optional and separate from permission to submit jobs. With alpha.7 and a compatible center, sign in with your personal account and choose **贡献计算 → 添加这台电脑**. Review the information, confirm you own the computer and click Add. No machine invitation is needed. New registrations start paused. Each computer still needs a verified connection and approved execution environment before receiving work. In the current Windows scientific route, COMSOL 6.4 and a suitable license must already be available.
 
 Review the machine identity, managed account, work directory, resource budget, time zone, and availability before consenting. Some setup steps require Windows administrator confirmation. Pause stops admission of new work; draining lets existing work finish. OS resource behavior and the runtime's enforcement limits are described in [architecture](architecture.md#resource-semantics).
 

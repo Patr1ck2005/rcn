@@ -84,6 +84,23 @@ class ContributionManager:
             control = _read_json(Path(state["identity"]["member_root"]) / "owner-control/state.json")
             result["paused"] = control["paused"]
             result["preferences"] = {**state.get("preferences", {}), "paused": control["paused"]}
+        if state.get("self_registration") and state["phase"] in {"registering", "registered"}:
+            result["self_registration"] = True
+            if client is not None and state["phase"] == "registered":
+                from uuid import UUID
+                try:
+                    remote = client._request("GET", "/v1/me/computers/" + UUID(state["root_uuid"]).hex)
+                except (RcnApiError, OSError):
+                    result["registration_status"] = "unconfirmed"
+                else:
+                    if (not isinstance(remote, dict) or remote.get("machine_id") != state["machine_id"]
+                            or remote.get("owner_user_id") != actor_id):
+                        raise PermissionError("registration_state_requires_review")
+                    result["registration_status"] = ("pending_environment" if not remote.get("execution_configured")
+                        else "paused" if not remote.get("enabled") or remote.get("owner_mode") != "open"
+                        or remote.get("admin_mode") not in (None, "open") else "enabled")
+            result["admission"] = {"state": "registration_only", "grants_execution": False}
+            return result
         if state.get("machine_id") and client:
             try:
                 from .member_admission_client import member_admission_status
@@ -92,6 +109,62 @@ class ContributionManager:
             except Exception:
                 result["admission"] = {"state": "connection-unconfirmed", "grants_execution": False}
         return result
+
+    def add_own_computer(self, payload, *, client, actor_id):
+        """One local device, independent of install/activation. Never rotate on retry."""
+        from datetime import datetime, timezone, timedelta
+        import secrets
+        from uuid import UUID
+        from .member_enrollment import self_device_ids, https_origin
+        from fastapi import HTTPException
+        if (set(payload) != {"accepted", "contribution_id"} or payload["accepted"] is not True):
+            raise ValueError("explicit_owner_registration_required")
+        with self.mutations, storage._exclusive(self.root):
+            state = self.read()
+            self._scope(state, client=client, actor_id=actor_id)
+            center = https_origin(client.base_url)
+            if payload["contribution_id"] != state["root_uuid"]:
+                raise ValueError("original_device_required")
+            if (state["phase"] not in {"not-configured", "registering", "registered"}
+                    or state.get("identity") or state.get("invitation_sha256")
+                    or (self.root / "invitation.json").exists()
+                    or self.store.pending(actor_id=actor_id, center_url=center)):
+                raise HTTPException(409, "请保留原机器，先核对已有接入记录。")
+            if state["phase"] == "not-configured":
+                # An older installation owns a separate identity. Never create
+                # a replacement merely because it is paused or its link is down.
+                base = self.root.parent.parent
+                if ((base / "machine.json").exists() or
+                        (base / "member-registration" / "registration.json").exists()):
+                    raise HTTPException(409, "检测到旧版机器登记，请保留原身份和暂停状态，恢复原机连接。")
+            device = UUID(state["root_uuid"]).hex
+            enrollment_id, machine_id = self_device_ids(actor_id, device)
+            if state.get("machine_id") and state["machine_id"] != machine_id:
+                raise PermissionError("original_device_mismatch")
+            path = self.root / "owner-registration.json"
+            journal = self.root / "registration"
+            if not path.exists():
+                if state["phase"] != "not-configured" or journal.exists():
+                    raise ValueError("registration_state_requires_review")
+                local = MemberInvitation(enrollment_id=enrollment_id, machine_id=machine_id,
+                    owner_user_id=actor_id, worker=True, control_plane_url=center,
+                    enrollment_code=secrets.token_urlsafe(32),
+                    expires_at=datetime.now(timezone.utc)+timedelta(minutes=5))
+                storage._publish(path, storage._json_bytes(local.private_document()))
+            raw = storage._read_bytes(path)
+            local = MemberInvitation.model_validate(storage._json_document(raw))
+            if (not local.worker or local.owner_user_id != actor_id or local.machine_id != machine_id
+                    or local.enrollment_id != enrollment_id or local.control_plane_url != center):
+                raise PermissionError("registration_state_requires_review")
+            if state["phase"] == "not-configured":
+                state = self.save(state, actor_id=actor_id, center_url=center, phase="registering",
+                                  self_registration=True, paused=True)
+            receipt = storage.register_member(path, state_root=journal, owner_client=client,
+                device=device, expected_invitation_sha256=hashlib.sha256(raw).hexdigest())
+            if state["phase"] != "registered":
+                state = self.save(state, phase="registered", machine_id=receipt["machine_id"],
+                                  registration_root=str(journal), paused=True)
+            return self.present(state, actor_id=actor_id)
 
     def setup(self, payload, *, client, actor_id):
         if payload.get("accepted") is not True:
@@ -338,6 +411,8 @@ class ContributionManager:
         state = self.read()
         self._scope(state, client=client, actor_id=actor_id)
         if kind == "setup":
+            if state.get("self_registration") or (self.root / "owner-registration.json").exists():
+                raise HTTPException(409, "本机已有自助登记，请保留原机器身份。")
             raw = request.get("invite")
             if isinstance(raw, str):
                 raw = storage._json_document(raw.encode("utf-8"))

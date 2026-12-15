@@ -25,13 +25,13 @@ Interface and adapter contracts are in [storage-algorithm-interfaces.md](storage
   hardlinks. Missing, stale, compressed/sparse or unregistered allocations remain
   unknown. No recursive scanner, payload hashing, remote probing or volume probe
   occurs on the dashboard GET. A single OS call cannot be forcibly time-bounded.
-- Registered WKR and requester-local sources provide actual bytes through the
+- Registered archive and requester-local sources provide actual bytes through the
   existing verified handle/Range/collection path. Scientific custody retains the
   original acceptance/manifest identity, excludes supplemental files from original
   downloads and preserves intentionally retired MPH 410. Revocation is rechecked.
   Atomic source closure/drain and lifecycle writer permits protect retirement.
 - Member, durable SDK and CLI collection discover existing requester-local
-  registrations on explicit runs. Browser browsing performs no restore. WKR's
+  registrations on explicit runs. Browser browsing performs no restore. The operator’s
   formal Workbench adapter and installed cross-product verification belong to the
   parent integration; they are not claimed here.
 

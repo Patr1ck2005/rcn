@@ -933,7 +933,7 @@ def create_member_app(*, state_root: Path | None = None, credential_store=None,
         from .member_agent_config import revoke_member_agent
         return revoke_member_agent(broker, agent_id)
 
-    def contribution_identity(*, offline=False):
+    def contribution_identity(*, offline=False, registration=False):
         # Revalidate credentials before exposing or changing this original scope.
         # A network outage permits local reads/pause; explicit revocation does not.
         session = broker.session(refresh=True)
@@ -949,6 +949,10 @@ def create_member_app(*, state_root: Path | None = None, credential_store=None,
         client = broker.client()
         state = contribution.read()
         contribution._scope(state, client=client, actor_id=actor["actor_id"])
+        if ((registration or offline and state.get("self_registration"))
+                and state.get("phase") in {"not-configured", "registering", "registered"}
+                and "member" in actor.get("roles", [])):
+            return actor, client
         if ((state.get("actor_id") or not offline)
                 and not {"machine_owner", "admin"}.intersection(actor.get("roles", []))):
             raise HTTPException(403, "贡献计算的机主角色已撤销，请联系原中心管理员")
@@ -966,6 +970,19 @@ def create_member_app(*, state_root: Path | None = None, credential_store=None,
                 if owner != actor["actor_id"]:
                     raise HTTPException(403, "原机器所有权已变更")
         return actor, client
+
+    @app.put("/local/v1/contribution/computer")
+    def register_my_computer(payload: dict):
+        with broker.lock:
+            actor, client = contribution_identity(registration=True)
+            try:
+                return contribution.add_own_computer(payload, client=client, actor_id=actor["actor_id"])
+            except RcnApiError as exc:
+                if exc.status == 404:
+                    raise HTTPException(409, "当前中心未启用自助添加电脑，请保留本机记录。") from None
+                if exc.status == 409:
+                    raise HTTPException(409, "原机器身份冲突，请保留原登记和接入文件。") from None
+                raise
 
     @app.get("/local/v1/contribution")
     def contribution_status():
