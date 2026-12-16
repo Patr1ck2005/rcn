@@ -336,7 +336,7 @@ def build_member_client_installer(*, wheel_path, wheelhouse_dir, embeddable_zip,
                 raise RuntimeError("member_offline_runtime_validation_failed: " + result.stdout[-2000:] + result.stderr[-2000:])
             return result.stdout
         run([str(bootstrap), "--no-index", "--find-links", str(wheelhouse_dir), "--no-warn-script-location", "--no-compile"])
-        run(["-m", "pip", "install", "--no-index", "--find-links", str(wheelhouse_dir), "--no-compile", str(wheel_path)])
+        run(["-m", "pip", "install", "--no-index", "--find-links", str(wheelhouse_dir), "--no-compile", str(wheel_path) + "[contributor]"])
         run(["-m", "pip", "check"])
         probe = run(["-c", "import json,sys;from pathlib import Path;import fastapi,sqlalchemy,greenlet;from research_compute_network.member_client import create_member_app;root=Path(sys.executable).parent;modules=[fastapi,sqlalchemy,greenlet];assert sys.flags.no_site and all(Path(x.__file__).resolve().is_relative_to(root) for x in modules),'dependency escaped offline closure';print(json.dumps({'module_paths':{x.__name__:Path(x.__file__).relative_to(root).as_posix() for x in modules},'no_user_site':True,'distribution':'public-client-only'}))"])
         validation = json.loads(probe.strip().splitlines()[-1])

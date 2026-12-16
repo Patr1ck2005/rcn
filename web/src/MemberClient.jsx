@@ -264,7 +264,7 @@ export function MemberContribution({ online, session }) {
   const [workRoot, setWorkRoot] = useState("");
   const [cpus, setCpus] = useState(1);
   const [memory, setMemory] = useState(4096);
-  const [memoryReserve, setMemoryReserve] = useState(1024);
+  const [memoryReserve, setMemoryReserve] = useState(4096);
   const [schedule, setSchedule] = useState({ days: [0, 1, 2, 3, 4, 5, 6], start: "00:00", end: "00:00" });
   const [scheduleEdited, setScheduleEdited] = useState(false);
   const [timezone, setTimezone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -291,8 +291,12 @@ export function MemberContribution({ online, session }) {
       const value = await api("/local/v1/contribution", { signal });
       if (!isCurrent()) return;
       setState(value); setError("");
-      if (!preferencesHydrated.current) {
+      if (!preferencesHydrated.current && (value.preferences || value.suggested)) {
         preferencesHydrated.current = true;
+        if (value.suggested) {
+          setCpus(value.suggested.max_cpus); setMemory(value.suggested.max_memory_mb);
+          setMemoryReserve(value.suggested.memory_reserve_mb);
+        }
         if (value.preferences?.max_cpus != null) setCpus(value.preferences.max_cpus);
         if (value.preferences?.max_memory_mb != null) setMemory(value.preferences.max_memory_mb);
         if (value.preferences?.memory_reserve_mb != null) setMemoryReserve(value.preferences.memory_reserve_mb);
@@ -401,6 +405,10 @@ export function MemberContribution({ online, session }) {
           response.phase !== "registered" || !response.self_registration || response.admission?.grants_execution !== false) {
         throw new Error("未确认本机登记结果，请保留原记录。");
       }
+      if (response.suggested) {
+        setCpus(response.suggested.max_cpus); setMemory(response.suggested.max_memory_mb);
+        setMemoryReserve(response.suggested.memory_reserve_mb); preferencesHydrated.current = true;
+      }
       setState(response); setOwnerConsent(false);
     } catch (failure) {
       setError(errorMessage(failure) + " 请在本机用原账号继续，重复点击将核对同一台电脑。");
@@ -425,6 +433,27 @@ export function MemberContribution({ online, session }) {
       setError(errorMessage(failure));
     } finally { setLinkConsent(false); setBusy(""); }
   });
+  useEffect(() => {
+    if (!state?.channel || busy) return undefined;
+    const id = setInterval(() => { if (!document.hidden) void refresh(); }, 12000);
+    return () => clearInterval(id);
+  }, [Boolean(state?.channel), busy, refresh]);
+  const share = (action) => mutation.run(async () => {
+    if (busy || blocked || pendingRef.current.length || (action !== "pause" && !online)) return;
+    setBusy(action); setError(""); setNotice("");
+    try {
+      const payload = { action, accepted: true, contribution_id: state.contribution_id,
+        machine_id: state.machine_id, revision: state.revision };
+      if (action === "install") {
+        if (!consent) return;
+        payload.resume_original = Boolean(state.legacy_registration);
+        payload.preferences = { ...resourcePreferences(), keyboard_idle_min_s: 0 };
+      }
+      const result = await api("/local/v1/contribution/share", { method: "POST", body: JSON.stringify(payload) });
+      if (!result?.channel || result.machine_id !== state.machine_id) throw new Error("本机配置待核对");
+      setState(result); setConsent(false);
+    } catch (failure) { setError(errorMessage(failure)); } finally { setBusy(""); }
+  });
   const connected = Boolean(!state?.self_registration && (state?.machine_id || state?.configured));
   const paused = state?.preferences?.paused ?? state?.paused;
   const pendingPause = pending.some((item) => item.action === "pause");
@@ -441,6 +470,29 @@ export function MemberContribution({ online, session }) {
     {registered ? <section className="member-panel" aria-label="电脑登记结果">
       <h2>{state.legacy_registration ? "已找回这台电脑" : "已添加这台电脑"}</h2>
       <p><code>{state.machine_id}</code></p>
+      {state.channel ? <div className="member-contribution-form">
+        <h3>{state.paused ? "已暂停接新任务" : ({
+          ready: "已连接，正在等合适的任务", running: "正在计算", starting: "正在启动本机计算程序",
+          waiting: "等待中心确认接单条件", login: "请重新登录原账号", disk: "工作盘空间不足",
+          unconfirmed: "暂未收到确认，正在用原记录重连", connecting: "正在连接计算中心"
+        })[state.channel.phase] || "正在核对本机状态"}</h3>
+        <p>最多 1 个任务，{state.preferences?.max_cpus} 线程，内存上限 {state.preferences?.max_memory_mb} MiB。请保持客户端运行。暂停后在算任务会继续并正常回传。</p>
+        {state.channel.checked_at && <p>最近检查　{new Date(state.channel.checked_at).toLocaleString()}</p>}
+        <button className="button button-primary" disabled={Boolean(busy) || (state.paused && !online)}
+          onClick={() => share(state.paused ? "resume" : "pause")}>{state.paused ? "恢复接单" : "暂停接单"}</button>
+      </div> : <>
+      <form className="member-contribution-form" onSubmit={(e) => { e.preventDefault(); void share("install"); }}>
+        <h3>{state.legacy_registration ? "沿用原编号，重新贡献计算" : "让这台电脑接单"}</h3>
+        <p>需要本机已有 COMSOL 6.4 和有效许可。安装程序会在 Windows 确认后创建专用普通账户和计算任务，自动连接中心。无需另收邀请或开放网络端口。</p>
+        <ResourceInputs cpus={cpus} setCpus={setCpus} memory={memory} setMemory={setMemory} memoryReserve={memoryReserve} setMemoryReserve={setMemoryReserve} />
+        <ScheduleInputs schedule={schedule} setSchedule={editSchedule} timezone={timezone} setTimezone={setTimezone} />
+        <p>至少保留 25% 线程、4096 MiB 内存和 10 GiB 磁盘。每次只接一个任务，保持登录并打开客户端即可。可随时暂停。</p>
+        <label className="member-consent"><input type="checkbox" required checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+          <span>我同意按以上预算和时段{state.legacy_registration ? "恢复这台电脑的贡献，解除此前因我用机而设的暂停" : "贡献本机算力"}，接收组内成员已批准的 COMSOL 任务。</span></label>
+        <button className="button button-primary" disabled={Boolean(busy) || blocked || !online || !consent || pending.length > 0}>
+          {busy === "install" ? "正在配置，请查看 Windows 提示…" : "启用自动接单"}</button>
+      </form>
+      <details><summary>登记详情和旧连接</summary>
       <p role="status">{state.registration_status === "unconfirmed" ? "已保留登记回执，当前未能核对中心状态。"
         : state.registration_status === "enabled" ? "中心已启用这台电脑，请到集群总览查看在线状态和实际任务。"
         : state.registration_status === "paused" ? "中心已保留本机配置，当前未启用新任务。"
@@ -459,6 +511,7 @@ export function MemberContribution({ online, session }) {
             onClick={restoreLink}>{busy === "link" ? "正在核对原连接" : "恢复原连接"}</button>
         </div>}
       </>}
+      </details></>}
       <button className="button" disabled={Boolean(busy)} onClick={refresh}>刷新状态</button>
     </section> : connected ? <section className="member-panel"><header><h2>{state.machine_id || "我的计算节点"}</h2><span className="member-badge">{paused ? "已暂停接活" : state.message || state.status || "已接入"}</span></header><p>COMSOL：{state.comsol_version || state.runtime?.comsol_version || "等待检测"} · 验收：{state.admission?.message || state.admission?.status || "等待异步验收"}</p><p>注销后停止启动新单元，正在计算的单元继续排空；锁屏继续计算。</p><form className="member-resource-form" onSubmit={saveResources}><ResourceInputs cpus={cpus} setCpus={setCpus} memory={memory} setMemory={setMemory} memoryReserve={memoryReserve} setMemoryReserve={setMemoryReserve} /><ScheduleInputs schedule={schedule} setSchedule={editSchedule} timezone={timezone} setTimezone={setTimezone} /><button className="button" disabled={Boolean(busy) || blocked || pending.length > 0 || !online}>保存资源预算与时间</button></form><div className="member-actions"><button className="button button-primary" disabled={Boolean(busy) || blocked || pendingPause || pending.length > 0 && paused || (!online && paused)} onClick={() => preferences({ paused: !paused })}>{paused ? <Play size={16} /> : <Pause size={16} />}{paused ? "恢复接活" : "暂停接活"}</button><button className="button" disabled={Boolean(busy)} onClick={refresh}><RefreshCw size={16} />刷新接入状态</button></div></section>
       : <>

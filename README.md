@@ -6,19 +6,19 @@
 
 RCN coordinates research jobs across a group of contributed machines. It provides a Python control plane, resource-aware scheduler, dispatcher, browser console, Windows member client, and a CLI for personal Agent access. Projects submit structured jobs through registered execution profiles; RCN tracks placement, attempts, recovery, result manifests, and audit events.
 
-This checkout contains the **0.15.0a8 public preview**, extracted from a system used in a private research group. The source includes real scheduling and operations code. Public examples and the local demo use synthetic data. Internal use does not establish unattended deployment or acceptance in another lab.
+This checkout contains the **0.15.0a9 public preview**, extracted from a system used in a private research group. The source includes real scheduling and operations code. Public examples and the local demo use synthetic data. Internal use does not establish unattended deployment or acceptance in another lab.
 
 ![Synthetic RCN overview; no production data](https://github.com/Patr1ck2005/rcn/releases/download/v0.15.0-alpha.1/rcn-overview-demo.png)
 
 Existing members can add or recover a computer under **Contribute** with their original account. A matched legacy PC retains its identity and pause settings.
 
-Windows members: [download Setup](https://github.com/Patr1ck2005/rcn/releases/download/v0.15.0-alpha.8/RCN-Member-Setup.exe) and [verify its hash](https://github.com/Patr1ck2005/rcn/releases/download/v0.15.0-alpha.8/SHA256SUMS.txt), install it, request HTTPS membership, and obtain one approval from their group's private administrator console. The client then configures the selected Agent and runs diagnostics automatically. Python and dependencies are included. See the single [member onboarding guide](docs/member-onboarding-guide.md); ZIP and SSH are advanced recovery paths.
+Windows members: [download Setup](https://github.com/Patr1ck2005/rcn/releases/download/v0.15.0-alpha.9/RCN-Member-Setup.exe) and [verify its hash](https://github.com/Patr1ck2005/rcn/releases/download/v0.15.0-alpha.9/SHA256SUMS.txt), install it, request HTTPS membership, and obtain one approval from their group's private administrator console. The client then configures the selected Agent and runs diagnostics automatically. Python and dependencies are included. See the single [member onboarding guide](docs/member-onboarding-guide.md); ZIP and SSH are advanced recovery paths.
 
 Operators configure their own HTTPS endpoint using the [generic ingress example](config/member-ingress.example.json). This research group's **https://rcn.my1ab.fyi** endpoint is live; alpha.6 passed actual HTTPS pairing, a 112 MiB synthetic upload and verified result collection before the endpoint switched to the production center. See the [release notes and remaining acceptance boundaries](docs/releases/0.15.0a6.md). It is not a default service for other deployments.
 
 Give your local Agent this repository link and ask it to follow the member onboarding guide, verify and install the published Setup, request membership using your name and device, then continue the original pairing after administrator approval. Scientific task preparation still follows your project's own rules.
 
-**Adding your own computer (alpha.7).** On a compatible center, sign in and open **贡献计算 → 添加这台电脑** on the computer you own. Registration is private to your account and needs no per-machine invitation. It creates a paused computer. Compute still requires the operator runtime, transport, licensing and owner consent. See [the member guide](docs/member-onboarding-guide.md).
+**Contribute from a signed-in PC (alpha.9).** On a compatible center, choose **贡献计算 → 添加这台电脑 → 启用自动接单**. Confirm your resource budget and the Windows prompt. The client uses outbound HTTPS and the same dispatcher. No inbound ports or individual machine invite. Existing members can choose **找回这台电脑** on their original computer. See [setup and limits](docs/releases/0.15.0a9.md).
 
 ## What it does
 
@@ -75,7 +75,7 @@ npm --prefix web test
 npm --prefix web run build
 ```
 
-The frontend build writes generated assets into the Python package for local use and wheel assembly. Keep generated assets, screenshots, runtime archives, credentials, and local state out of source commits. See [contributing](docs/contributing.md), [security](docs/security.md), and the [preview release notes](docs/releases/0.15.0a8.md).
+The frontend build writes generated assets into the Python package for local use and wheel assembly. Keep generated assets, screenshots, runtime archives, credentials, and local state out of source commits. See [contributing](docs/contributing.md), [security](docs/security.md), and the [preview release notes](docs/releases/0.15.0a9.md).
 
 ## License
 

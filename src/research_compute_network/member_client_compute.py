@@ -44,6 +44,8 @@ class ContributionManager:
         self.mutations = threading.RLock()
         self.intent_lock = threading.Lock()
         self.pause_generation = 0
+        self.pull_wake = threading.Event()
+        self.pull_status = {"phase": "connecting"}
 
     def read(self):
         return self.store.read()
@@ -80,6 +82,20 @@ class ContributionManager:
         result["status"] = state["phase"]
         result["revision"] = state["revision"]
         result["contribution_id"] = state["root_uuid"]
+        if state.get("choice_preferences"):
+            result["preferences"] = state["choice_preferences"]
+        elif state.get("self_registration"):
+            import psutil
+            memory = int(psutil.virtual_memory().total / (1024 * 1024))
+            reserve = max(4096, min(8192, memory // 4 // 256 * 256))
+            result["suggested"] = {"max_cpus":max(1, min(4, (psutil.cpu_count() or 1)*3//4)),
+                "max_memory_mb":max(256, min(49152, (memory-reserve)//1024*1024)),
+                "memory_reserve_mb":reserve}
+        if state.get("pull_identity"):
+            result.update(self_registration=True, legacy_registration=bool(state.get("legacy_registration")),
+                          channel=dict(self.pull_status), registration_status="registered",
+                          admission={"state":"owner_channel", "grants_execution":self.pull_status.get("ready", False)})
+            return result
         if "identity" in state:
             control = _read_json(Path(state["identity"]["member_root"]) / "owner-control/state.json")
             result["paused"] = control["paused"]

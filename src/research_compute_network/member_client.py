@@ -794,9 +794,19 @@ def create_member_app(*, state_root: Path | None = None, credential_store=None,
 
     @asynccontextmanager
     async def lifespan(app):
+        from .member_contribute import run_channel
+        stopped = threading.Event()
+        worker = threading.Thread(target=run_channel, args=(contribution, broker, stopped),
+                                  name="member-https", daemon=True)
         broker.recover_collections()
-        yield
-        broker.close()
+        worker.start()
+        try:
+            yield
+        finally:
+            stopped.set()
+            contribution.pull_wake.set()
+            worker.join(timeout=3)
+            broker.close()
 
     app = FastAPI(title="RCN member client", lifespan=lifespan)
     app.state.broker = broker
@@ -983,6 +993,22 @@ def create_member_app(*, state_root: Path | None = None, credential_store=None,
                 if exc.status == 409:
                     raise HTTPException(409, "原机器身份冲突，请保留原登记和接入文件。") from None
                 raise
+
+    @app.post("/local/v1/contribution/share")
+    def share_computer(payload: dict):
+        from .member_contribute import owner_choice
+        from .member_registration import MemberRegistrationError
+        with broker.lock:
+            actor, client = contribution_identity(registration=True, offline=payload.get("action") == "pause")
+        try:
+            return owner_choice(contribution, payload, actor["actor_id"], client)
+        except RcnApiError as exc:
+            raise HTTPException(409, "中心未确认接入。请核对账号、原机暂停状态和中心版本，保留原登记后重试。") from None
+        except (OSError, RuntimeError, ValueError, MemberRegistrationError) as exc:
+            reasons = {"member_comsol_64_not_detected":"未检测到 COMSOL 6.4。请先在本机安装并确认许可。",
+                       "member_disk_reserve":"本机或中心工作盘可用空间不足，请保留至少 10 GiB。",
+                       "member_identity_native_unconfirmed_preserve_state":"Windows 未确认安装，请查看管理员提示并沿本机记录继续。"}
+            raise HTTPException(409, reasons.get(str(exc), "接入未完成，已保留原登记。请使用本机原账号继续。")) from None
 
     @app.post("/local/v1/contribution/restore-link")
     def restore_computer_connection(payload: dict):

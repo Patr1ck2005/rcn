@@ -29,7 +29,7 @@ def test_installer_has_no_scientific_equivalence_dependency():
 
 def test_public_metadata():
     metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert metadata["project"]["version"] == "0.15.0a8"
+    assert metadata["project"]["version"] == "0.15.0a9"
     assert "greenlet>=3,<4" in metadata["project"]["dependencies"]
     assert metadata["project"]["license"]["text"] == "MIT"
     assert "MIT License" in (ROOT / "LICENSE").read_text(encoding="utf-8")
