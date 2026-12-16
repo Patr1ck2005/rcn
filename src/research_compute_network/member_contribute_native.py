@@ -92,6 +92,13 @@ def build_spec(state, descriptor, archive, staging, *, owner, software, files):
                comsol_version="6.4", max_concurrent_units=1, target_concurrent_units=1,
                disk_reserve_gib=10, c_drive_reserve_gib=10)
     xml = _xml(root, python.with_name("pythonw.exe"), spec["owner_sid"], state["task_start"], version)
+    from .member_cpu_budget import cpu_rate
+    import os
+    threads = state["choice_preferences"]["max_cpus"]
+    cpu_rate(threads, os.cpu_count() or 0)
+    start = xml.index("<Arguments>") + len("<Arguments>")
+    end = xml.index("</Arguments>", start)
+    xml = xml[:start] + f"-B -m research_compute_network.member_cpu_budget {threads} {version}" + xml[end:]
     require(ET.fromstring(xml).tag.endswith("Task"))
     return {**spec, "machine_id":state["machine_id"], "config":cfg, "version":version, "sealed":str(sealed),
             "science":{k:hashlib.sha256(data).hexdigest() for k,data in contents.items()},
